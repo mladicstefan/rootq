@@ -37,17 +37,19 @@ $ rootq run
 [1] 0001 read  disk-checker: check disk health
       | smartctl -H /dev/sda
 
-all = run every read | 1,3-5 = run those | no 2 [reason] = reject | Enter = refresh | q
+all = run every read, or the only entry | 1,3-5 = run those | no 2 [reason] = reject | Enter = refresh | q
 > 1
 ```
 
 | Answer | Effect |
 | --- | --- |
-| `all` | run every command marked as a read |
+| `all` | run every command marked as a read; if a single fix is all that is queued, run that |
 | `1,3-5` | run those entries |
 | `no 2 reason` | reject entry 2; the reason is optional |
 | Enter | refresh the list |
 | `q` | quit |
+
+In a terminal, reads are cyan and fixes are red. Set `NO_COLOR` to turn colour off. Command text follows `| `; a row starting with `: ` continues the same line, split only to fit the screen.
 
 **Agent: wait for the result.**
 
@@ -69,9 +71,9 @@ Commands run through `sudo` with `bash`, from `/`, with no input.
 
 ## Safety
 
-- Control and other non-printable characters are escaped when a command is shown. Line breaks are kept.
+- Control and invisible characters in the command, reason and agent name are shown escaped, such as `\x1b`, and highlighted in the command when colour is on. A line break in a command starts a new `| ` row.
 - Only the entries on screen can run. The queue file is not read again between showing them and running them.
-- `all` runs reads only. Commands marked `--fix` run one at a time.
+- `all` never runs a fix together with anything else. Commands marked `--fix` run one at a time.
 - An identical read reuses the earlier entry, unless a fix was submitted in between or you pass `--fresh`.
 - Each command has a time limit, 120 seconds by default. `--limit` accepts 1 to 7200; anything outside that falls back to 120.
 - `rootq run` refuses to start as root, because it calls `sudo` itself.

@@ -6,7 +6,7 @@ Agents:  rootq submit --agent NAME --why TEXT [--fix] [--fresh] [--limit SEC] 'C
 You:     rootq run
 Queue directory: --dir before the subcommand, default ./audit/queue
 """
-import argparse, fcntl, json, os, re, subprocess, sys, time
+import argparse, fcntl, json, os, re, shutil, subprocess, sys, textwrap, time, unicodedata
 
 ID = re.compile(r"[0-9]{4,}\Z")
 
@@ -53,8 +53,44 @@ class Queue:
 
 def safe(text):
     """Escape control and invisible characters so the display can't lie."""
-    return "".join(c if c.isprintable() or c == "\n"
+    return "".join(c if c.isprintable() and unicodedata.category(c)[0] != "M"
+                   and c not in "\u115f\u1160\u3164\uffa0\u2800"   # blank, yet "printable"
                    else c.encode("unicode_escape").decode() for c in str(text))
+
+
+def paint(code, text):
+    on = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return f"\033[{code}m{text}\033[0m" if on else text
+
+
+def wide(c):
+    return unicodedata.east_asian_width(c) in "WF"
+
+
+def columns():
+    return max(shutil.get_terminal_size().columns, 30)
+
+
+def prose(text, indent=""):
+    """Word-wrap; indented deeper than the command gutter so it can't pass for one."""
+    width = columns() - 1
+    return textwrap.fill(text, width // 2 if any(map(wide, text)) else width,
+                         subsequent_indent=indent)
+
+
+def rows(line):
+    """Split one command line into screen rows, losing nothing. The terminal must not
+    wrap it itself: text restarting at column 0 could imitate another entry."""
+    row, used, room = "", 0, columns() - 9
+    for c in line:
+        cell = safe(c)
+        size = 2 if wide(c) else len(cell)
+        if used + size > room:
+            yield row
+            row, used = "", 0
+        row += cell if cell == c else paint("7", cell)
+        used += size
+    yield row
 
 
 def submit(q, a):
@@ -110,14 +146,17 @@ def execute(q, e):
     q.append(q.cq, {"id": e["id"], "status": "done", "exit": rc,
                     "timed_out": rc == 124, "seconds": round(time.monotonic() - t, 2),
                     "bytes": size, "output": path})
-    print(f"    {e['id']} exit {rc}, {size} bytes", flush=True)
+    print(paint("31" if rc else "32", f"    {e['id']} exit {rc}, {size} bytes"), flush=True)
 
 
 def show(n, e):
-    kind = "read" if e.get("kind") == "read" else "FIX"
-    print(f"\n[{n}] {e['id']} {kind}  {safe(e.get('agent', '?'))}: {safe(e.get('why', ''))}")
-    for line in safe(e["cmd"]).split("\n"):
-        print("      | " + line)
+    kind, colour = ("read", "1;36") if e.get("kind") == "read" else ("FIX", "1;31")
+    head = f"[{n}] {e['id']} {kind}"
+    text = prose(f"{head}  {safe(e.get('agent', '?'))}: {safe(e.get('why', ''))}", " " * 10)
+    print("\n" + paint(colour, head) + text[len(head):])
+    for line in e["cmd"].split("\n"):
+        for i, row in enumerate(rows(line)):
+            print(paint(colour, "      : " if i else "      | ") + row)
 
 
 def numbers(text, top):
@@ -133,7 +172,7 @@ def numbers(text, top):
     return got
 
 
-HELP = "all = run every read | 1,3-5 = run those | no 2 [reason] = reject | Enter = refresh | q"
+HELP = "all = run every read, or the only entry | 1,3-5 = run those | no 2 [reason] = reject | Enter = refresh | q"
 
 
 def run(q, a):
@@ -156,7 +195,8 @@ def run(q, a):
             show(n, e)
         # Only entries in `batch`, as displayed, can run. The file isn't re-read.
         while True:
-            ans = input(f"\n{HELP}\n> ").strip()
+            print("\n" + paint("2", prose(HELP)))
+            ans = input("> ").strip()
             if ans == "q":
                 return
             if ans == "":
@@ -167,12 +207,12 @@ def run(q, a):
                                 "reason": no[2] or ""})
                 break
             if ans == "all":
-                pick = [e for e in batch if e.get("kind") == "read"]
+                pick = [e for e in batch if e.get("kind") == "read"] or batch
             else:
                 pick = [batch[n - 1] for n in numbers(ans, len(batch)) or []]
-                if len(pick) > 1 and any(e.get("kind") != "read" for e in pick):
-                    print("Fixes run one at a time.")
-                    continue
+            if len(pick) > 1 and any(e.get("kind") != "read" for e in pick):
+                print("Fixes run one at a time.")
+                continue
             if not pick:
                 print("Nothing selected.")
                 continue
